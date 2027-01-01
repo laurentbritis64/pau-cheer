@@ -1,0 +1,45 @@
+# Garde le projet Supabase gratuit actif.
+# Supabase met en pause les projets gratuits sans activité pendant 7 jours.
+# Ce workflow envoie une petite requête de lecture à la base tous les 3 jours.
+# Il utilise la clé publique déjà présente dans config.js : aucun secret à ajouter.
+name: Garder Supabase actif
+
+on:
+  schedule:
+    - cron: "17 6 */3 * *"   # tous les 3 jours vers 7 h (heure de Paris)
+  workflow_dispatch:          # bouton « Run workflow » pour le lancer à la main
+
+permissions:
+  contents: read
+  actions: write              # pour réactiver ce workflow (voir dernière étape)
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Interroger la base Supabase
+        run: |
+          URL=$(grep -oE 'https://[a-z0-9]+\.supabase\.co' config.js | head -1)
+          KEY=$(grep -oE 'anonKey: *"[^"]+"' config.js | sed -E 's/.*"([^"]+)"/\1/')
+          for i in 1 2 3; do
+            CODE=$(curl -s -o /tmp/reponse.txt -w "%{http_code}" \
+              -H "apikey: $KEY" \
+              "$URL/rest/v1/events?select=id&limit=1") || CODE=000
+            echo "Tentative $i : HTTP $CODE"
+            if [ "$CODE" -lt 500 ] && [ "$CODE" != "000" ]; then
+              cat /tmp/reponse.txt; echo
+              exit 0
+            fi
+            sleep 30
+          done
+          echo "::error::Supabase ne répond pas. Le projet est peut-être déjà en pause : relance-le depuis le tableau de bord Supabase."
+          exit 1
+
+      # GitHub désactive les tâches planifiées d'un dépôt public après 60 jours
+      # sans nouveau commit. Cette étape réactive le workflow à chaque passage.
+      - name: Garder ce workflow actif
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X PUT "repos/${{ github.repository }}/actions/workflows/supabase-keepalive.yml/enable" || true
